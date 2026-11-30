@@ -101,6 +101,28 @@ Shows help message.
 `-o, --overwrite`
 Overwrite existing files without prompting.
 
+### g1a_export_animation.py
+Double click the python script to run and it will attempt to convert a G1A animation into glTF (in .glb format).  The glb files can be directly imported into Blender, but Bone Dir must be set to "Blender (best for re-importing)" upon import or the skeleton will be altered irreversibly, preventing the animation from being linked to a model.  (The model should also use the same Bone Dir setting.)  This tool supports translation, rotation and scale animation channels and dumps any channels that are not on the skeleton.  *You can examine all the data including the unsupported channels in json format using the --dumpanidata command.*
+
+*NOTE:* A compatible skeleton file must be in the folder, either in the form of a dumped skeleton (`skel_data.json`).  Use `g1m_export_meshes.py` on a compatible model to obtain the `skel_data.json` file.  The script will only export animation channels targeted to the skeletal nodes as the NUNO bones do not have a bind pose.  You can still use the --dumpanidata command without a skeleton to obtain all animation data in JSON format.
+
+It will search the current folder for G1A files and convert them all, unless you use command line options.
+
+**Command line arguments:**
+`g1a_export_animation.py [-h] [-o] [-t] [-d] g1a_filename`
+
+`-h, --help`
+Shows help message.
+
+`-o, --overwrite`
+Overwrite existing files without prompting.
+
+`-t, --textformat`
+Output .gltf/.bin format instead of .glb format.
+
+`-d, --dumpanidata`
+Dump all animation data (including unused channels and unknown channel types) into a .json file.
+
 ### yumia_g1m_remove_excess_blendindices.py
 Some games, such as Atelier Yumia, have meshes with more BLENDINDICES than BLENDWEIGHT semantics.  Double click the python script and it will search the current folder for all .g1m files with exported folders, and alter all the .fmt files to hide the excess BLENDINDICES semantics from Blender.  When the extra semantics are hidden, the meshes cannot be imported back to G1M - use yumia_g1m_restore_original_fmts.py to restore the original .fmt files.
 

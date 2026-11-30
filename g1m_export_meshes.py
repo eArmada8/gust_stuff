@@ -1527,8 +1527,8 @@ def parseG1M(g1m_name, overwrite = False, write_buffers = True, cull_vertices = 
                 os.mkdir(g1m_name)
             with open(g1m_name+"/mesh_metadata.json", "wb") as f:
                 f.write(json.dumps(model_mesh_metadata, indent=4).encode("utf-8"))
-            #with open(g1m_name+"/skel_data.json", "wb") as f:
-                #f.write(json.dumps(model_skel_data, indent=4).encode("utf-8"))
+            with open(g1m_name+"/skel_data.json", "wb") as f:
+                f.write(json.dumps(model_skel_data, indent=4).encode("utf-8"))
             if write_buffers == True:
                 write_submeshes(g1mg_stream, model_mesh_metadata, model_skel_data,\
                     nun_maps, path = g1m_name+'/', e=e, cull_vertices = cull_vertices,\
