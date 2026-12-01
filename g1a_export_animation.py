@@ -26,7 +26,21 @@ except ModuleNotFoundError as e:
     input("Press Enter to abort.")
     raise
 
-ani_fps = 30
+ani_fps = 30 # Only affects g1a, g2a has stored values
+
+# Scale factors used for unpacking compressed cubic splines in G2A
+SCALE_LUT = numpy.ldexp(1.0, numpy.arange(16) - 27).astype(numpy.float32)
+
+# Multiplies two [x, y, z, w] quaternions using Hamilton product.  Credit: Gemini.
+def quat_multiply_xyzw(q1, q2):
+    x1, y1, z1, w1 = q1[..., 0], q1[..., 1], q1[..., 2], q1[..., 3]
+    x2, y2, z2, w2 = q2[..., 0], q2[..., 1], q2[..., 2], q2[..., 3]
+    out = numpy.empty_like(q2 if q2.ndim > q1.ndim else q1)
+    out[..., 0] = w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2
+    out[..., 1] = w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2
+    out[..., 2] = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2
+    out[..., 3] = w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2
+    return out
 
 def decode_ani_opcode (opcode):
     t,r,s,vals = -1,-1,-1,0
@@ -77,63 +91,194 @@ def resample_ani_curve (idx, len_, channel_times, channel_values, anim_len):
         outputs = [[float(q.x), float(q.y), float(q.z), float(q.w)] for q in new_output_qs]
     return(inputs, outputs)
 
-def read_g1a_animation(g1a_file, bonemap):
+def read_g1a_file(bonemap, f, e):
+    file = {}
+    file["file_version"], = struct.unpack(e+"I", f.read(4))
+    file["file_size"], file["anim_type"], file["unk1"] = struct.unpack(e+"I2H", f.read(8))
+    file["anim_len"], = struct.unpack(e+"f", f.read(4))
+    file["kfdata_offset"] = struct.unpack(e+"I", f.read(4))[0] * 0x10 # Scale wrong, but unused
+    file["unk2"] = struct.unpack(e+"6I", f.read(24)) # alignment?
+    bone_sec_start = f.tell()
+    bone_count, bone_max_id = struct.unpack(e+"2H", f.read(4))
+    bone_toc = {}
+    for i in range(bone_count):
+        bone_id, raw_offset = struct.unpack(e+"2I", f.read(8))
+        bone_toc[bone_id] = raw_offset * 0x10 + bone_sec_start
+    assert len(bone_toc) == bone_count
+    ani_data = []
+    for bone in bone_toc:
+        if not bone in bonemap:
+            continue
+        f.seek(bone_toc[bone])
+        opcode, = struct.unpack(e+"I", f.read(4))
+        trs_channels = ['translation', 'rotation', 'scale']
+        trs_len = [3, 4, 3]
+        trs_offset = [-1, -1, -1]
+        trs_offset[0], trs_offset[1], trs_offset[2], vals = decode_ani_opcode(opcode)
+        kf_counts, kf_offsets = [], []
+        for _ in range(vals):
+            kf_count, kf_offset = struct.unpack(e+"2I", f.read(8))
+            kf_counts.append(kf_count)
+            kf_offsets.append(kf_offset * 0x10 + bone_toc[bone])
+        channel_values, channel_times = [], []
+        for j in range(vals):
+            f.seek(kf_offsets[j])
+            kf_output_data = []
+            if file["file_version"] > 0x30303430:
+                for k in range(kf_counts[j]):
+                    kf_output_data.append(struct.unpack(e+"4f", f.read(16)))
+                channel_values.append(kf_output_data)
+                channel_times.append(list(struct.unpack(e+"{}f".format(kf_counts[j]), f.read(kf_counts[j] * 4))))
+            else:
+                channel_times.append(list(struct.unpack(e+"{}f".format(kf_counts[j]), f.read(kf_counts[j] * 4))))
+                for k in range(kf_counts[j]):
+                    kf_output_data.append(struct.unpack(e+"4f", f.read(16)))
+                channel_values.append(kf_output_data)
+        bone_id = bonemap[bone]
+        for j in range(len(trs_channels)):
+            if trs_offset[j] >= 0:
+                inputs, outputs = resample_ani_curve (trs_offset[j], trs_len[j], channel_times, channel_values, file["anim_len"])
+                ani_data.append({'bone_id': bone_id, 'path': trs_channels[j], 'inputs': inputs, 'outputs': outputs})
+    return(ani_data)
+
+# Unpacks an (M, 4) uint64 array into (M, 4, 3) float32 polynomial coefficients.  Credit: Gemini.
+def _unpack_splines(splines):
+    # Each packed u64 has Scale / 4096, X, Y, Z stored in bits 60-63, 40-59, 20-39, 0-19
+    scales = SCALE_LUT[(splines >> numpy.uint64(60)) & numpy.uint64(0xF)]
+    x = ((splines >> numpy.uint64(28)) & numpy.uint64(0xFFFFF000)).astype(numpy.uint32).view(numpy.int32)
+    y = ((splines >> numpy.uint64(8))  & numpy.uint64(0xFFFFF000)).astype(numpy.uint32).view(numpy.int32)
+    z = ((splines << numpy.uint64(12)) & numpy.uint64(0xFFFFF000)).astype(numpy.uint32).view(numpy.int32)
+    coeffs = numpy.stack([x, y, z], axis=-1).astype(numpy.float32)
+    coeffs *= scales[..., numpy.newaxis]
+    return coeffs
+
+# Converts an (N, 3) array of axis-angle vectors into (N, 4) [x, y, z, w] quaternions.  Credit: Gemini.
+def _vectors_to_quats(v):
+    angles = numpy.linalg.norm(v, axis=1)
+    half_angles = angles * 0.5
+    safe_angles = numpy.where(angles > 0.000011920929, angles, 1.0)
+    scale_xyz = numpy.where(angles > 0.000011920929, numpy.sin(half_angles) / safe_angles, 0.5)
+    q = numpy.empty((len(v), 4), dtype=numpy.float32)
+    q[:, :3] = v * scale_xyz[:, numpy.newaxis]
+    q[:, 3] = numpy.cos(half_angles)
+    return q
+
+# Decompress a 3D cubic polynomial via Horner's Method.  Credit: Gemini.
+# rotation == True will unpack the exponential map (3D axis-angle vector) into a quaternion
+def decompress_cubic_splines (cmp_data, inputs, rotation = False):
+    # Single-keyframe (static bone) fast path: currentTime = 0, totalTime = 1 -> t = 0
+    if len(cmp_data) == 1:
+        coeffs = _unpack_splines(cmp_data)  # Shape: (1, 4, 3)
+        v = coeffs[:, 0]              # At t = 0, A + 0*B + 0*C + 0*D = A
+        if rotation == True:
+            return _vectors_to_quats(v)    # Shape: (1, 4)
+        else:
+            return v
+    # Multi-keyframe path
+    coeffs = _unpack_splines(cmp_data) # Unpack once per keyframe before expanding!
+    timings = numpy.asarray(inputs, dtype=numpy.int32)
+    durations = numpy.diff(timings)
+    total_frames = int(durations.sum())
+    expanded_coeffs = numpy.repeat(coeffs, durations, axis=0)
+    local_l = numpy.arange(total_frames, dtype=numpy.float32) - numpy.repeat(timings[:-1], durations)
+    t = (local_l / numpy.repeat(durations, durations))[:, numpy.newaxis]
+    v = expanded_coeffs[:, 0] + t * (expanded_coeffs[:, 1]
+        + t * (expanded_coeffs[:, 2] + t * expanded_coeffs[:, 3]))
+    if rotation == True:
+        return _vectors_to_quats(v)    # Shape: (1, 4)
+    else:
+        return v
+
+def read_g2a_file(bonemap, skel_data, f, e):
+    file = {}
+    file["file_version"], = struct.unpack(e+"I", f.read(4))
+    file["file_size"], file["ani_fps"] = struct.unpack(e+"If", f.read(8))
+    packed_data, = struct.unpack(e+"I", f.read(4))
+    if e == '<':
+        file["frame_count"] = packed_data & 0x3FFFF
+        bone_sec_size = (packed_data >> 18) & 0x3FFF
+    else:
+        file["frame_count"] = (packed_data >> 14) & 0x3FFFF
+        bone_sec_size = packed_data & 0x3FFF
+    timing_sec_size, entry_count = struct.unpack(e+"2I", f.read(8))
+    if file["file_version"] >= 0x30303430:
+        f.seek(4,1) # Padding?
+    bone_count = bone_sec_size >> 2
+    packed_bone_info = struct.unpack("{}{}I".format(e, bone_count), f.read(4 * bone_count))
+    timing_sec_start = f.tell()
+    bone_toc = {}
+    lastId, globalOffset = 0, 0  # Needed because the bone numbers can restart from zero (overflow)
+    for i in range(len(packed_bone_info)):
+        if e == '<':
+            if file["file_version"] >= 0x30303530:
+                splineTypeCount = packed_bone_info[i] & 0xF             # Bottom 4 bits (0-3)
+                boneID = (packed_bone_info[i] >> 4) & 0xFF              # Middle 8 bits (4-11)
+                boneTimingDataOffset = packed_bone_info[i] >> 12        # Top 20 bits   (12-31)
+                maxBoneID = 256
+            else:
+                splineTypeCount = packed_bone_info[i] & 0xF             # Bottom 4 bits (0-3)
+                boneID = (packed_bone_info[i] >> 4) & 0x3FF             # Middle 10 bits (4-13)
+                boneTimingDataOffset = packed_bone_info[i] >> 14        # Top 18 bits   (14-31)
+                maxBoneID = 1024
+        else:
+            splineTypeCount = packed_bone_info[i] >> 28                 # Top 4 bits    (28-31)
+            boneID = (packed_bone_info[i] >> 16) & 0xFFF                # Middle 12 bits (16-27)
+            boneTimingDataOffset = (packed_bone_info[i] & 0xFFFF) << 2  # Bottom 16 bits (0-15) * 4
+            maxBoneID = 4096
+        # Handle overflow (wrap-around to above the bit max)
+        if boneID < lastId:
+            globalOffset += 1
+        lastId = boneID
+        boneID += globalOffset * maxBoneID
+        bone_toc[boneID] = {'splineTypeCount': splineTypeCount, 'offset': timing_sec_start + boneTimingDataOffset}
+    kf_data_offset = timing_sec_start + timing_sec_size
+    ani_data = []
+    for bone in bone_toc:
+        if not bone in bonemap:
+            continue
+        f.seek(bone_toc[bone]['offset'])
+        entries = []
+        for i in range(bone_toc[bone]['splineTypeCount']):
+            opcode, kf_count, data_offset = struct.unpack(e+"2HI", f.read(8))
+            true_data_offset = kf_data_offset + (data_offset * 0x20)
+            inputs = sorted(list(set(list(struct.unpack("{}{}H".format(e, kf_count), f.read(kf_count * 2)))+[file["frame_count"]])))
+            entries.append({'opcode': opcode, 'kf_count': kf_count, 'offset': true_data_offset, 'inputs': inputs})
+            while f.tell() % 4:
+                f.seek(1,1)
+        for entry in entries:
+            f.seek(entry['offset'])
+            path = {0:'rotation', 1:'translation', 2:'scale'}[entry['opcode']]
+            cmp_data = numpy.fromfile(f, dtype=e+"u8", count=entry['kf_count'] * 4).reshape(-1, 4)
+            if len(cmp_data) > 0:
+                vectors = decompress_cubic_splines (cmp_data, entry['inputs'], rotation = (entry['opcode'] == 0))
+                times = (numpy.arange(len(vectors), dtype=numpy.float32) + inputs[0]) / file["ani_fps"]
+                if path == 'rotation' and False: # There is a missing flag somewhere for this, need to find via ghidra
+                    base_q = numpy.asarray(skel_data['boneList'][bonemap[bone]]['rotation_q'], dtype=numpy.float32) #xyzw
+                    vectors = quat_multiply_xyzw(base_q, vectors)
+                    vectors /= numpy.linalg.norm(vectors, axis=1, keepdims=True)
+                if path == 'translation' and False: # There is a missing flag somewhere for this, need to find via ghidra
+                    vectors = vectors + numpy.asarray(skel_data['boneList'][bonemap[bone]]['pos_xyz'], dtype=numpy.float32)
+                ani_data.append({'bone_id': bonemap[bone], 'path': path, 'inputs': times.tolist(), 'outputs': vectors.tolist()})
+    return(ani_data)
+
+def read_g1a_animation(g1a_file, skel_data, bonemap):
     with open(g1a_file, 'rb') as f:
-        file = {}
-        file["file_magic"], = struct.unpack(">I", f.read(4))
-        if file["file_magic"] == 0x5F413147:
-            e = '<' # Little Endian
-        elif file["file_magic"] == 0x4731415F:
-            e = '>' # Big Endian
+        magic = f.read(4)
+        if magic in [b'G1A_',b'_A1G']:
+            if magic == b'_A1G':
+                e = '<' # Little Endian
+            elif magic == b'G1A_':
+                e = '>' # Big Endian
+            ani_data = read_g1a_file(bonemap, f, e)
+        elif magic in [b'G2A_',b'_A2G']:
+            if magic == b'_A2G':
+                e = '<' # Little Endian
+            elif magic == b'G2A_':
+                e = '>' # Big Endian
+            ani_data = read_g2a_file(bonemap, skel_data, f, e)
         else:
             print("not G1A, skipping!")
             return None
-        file["file_version"], = struct.unpack(e+"I", f.read(4))
-        file["file_size"], file["anim_type"], file["unk1"] = struct.unpack(e+"I2H", f.read(8))
-        file["anim_len"], = struct.unpack(e+"f", f.read(4))
-        file["kfdata_offset"] = struct.unpack(e+"I", f.read(4))[0] * 0x10 # Scale wrong, but unused
-        file["unk2"] = struct.unpack(e+"6I", f.read(24)) # alignment?
-        bone_sec_start = f.tell()
-        bone_count, bone_max_id = struct.unpack(e+"2H", f.read(4))
-        bone_toc = {}
-        for i in range(bone_count):
-            bone_id, raw_offset = struct.unpack(e+"2I", f.read(8))
-            bone_toc[bone_id] = raw_offset * 0x10 + bone_sec_start
-        assert len(bone_toc) == bone_count
-        ani_data = []
-        for bone in bone_toc:
-            if not bone in bonemap:
-                continue
-            f.seek(bone_toc[bone])
-            opcode, = struct.unpack(e+"I", f.read(4))
-            trs_channels = ['translation', 'rotation', 'scale']
-            trs_len = [3, 4, 3]
-            trs_offset = [-1, -1, -1]
-            trs_offset[0], trs_offset[1], trs_offset[2], vals = decode_ani_opcode(opcode)
-            kf_counts, kf_offsets = [], []
-            for _ in range(vals):
-                kf_count, kf_offset = struct.unpack(e+"2I", f.read(8))
-                kf_counts.append(kf_count)
-                kf_offsets.append(kf_offset * 0x10 + bone_toc[bone])
-            channel_values, channel_times = [], []
-            for j in range(vals):
-                f.seek(kf_offsets[j])
-                kf_output_data = []
-                if file["file_version"] > 0x30303430:
-                    for k in range(kf_counts[j]):
-                        kf_output_data.append(struct.unpack(e+"4f", f.read(16)))
-                    channel_values.append(kf_output_data)
-                    channel_times.append(list(struct.unpack(e+"{}f".format(kf_counts[j]), f.read(kf_counts[j] * 4))))
-                else:
-                    channel_times.append(list(struct.unpack(e+"{}f".format(kf_counts[j]), f.read(kf_counts[j] * 4))))
-                    for k in range(kf_counts[j]):
-                        kf_output_data.append(struct.unpack(e+"4f", f.read(16)))
-                    channel_values.append(kf_output_data)
-            bone_id = bonemap[bone]
-            for j in range(len(trs_channels)):
-                if trs_offset[j] >= 0:
-                    inputs, outputs = resample_ani_curve (trs_offset[j], trs_len[j], channel_times, channel_values, file["anim_len"])
-                    ani_data.append({'bone_id': bone_id, 'path': trs_channels[j], 'inputs': inputs, 'outputs': outputs})
     return(ani_data)
 
 def write_animation_glTF(g1a_file, ani_data, skel_data, write_glb = True):
@@ -224,7 +369,7 @@ def process_g1a (g1a_file, overwrite = False, write_glb = True, dump_raw_animati
         raise FileNotFoundError
     bonemap = {skel_data['boneToBoneID'][x]:int(x) for x in skel_data['boneToBoneID']}
     print("Processing {0}...".format(g1a_file))
-    ani_data = read_g1a_animation(g1a_file, bonemap)
+    ani_data = read_g1a_animation(g1a_file, skel_data, bonemap)
     if ani_data is None:
         return
     if (os.path.exists(g1a_file[:-4] + '.gltf') or os.path.exists(g1a_file[:-4] + '.glb')) and (overwrite == False):
@@ -250,11 +395,11 @@ if __name__ == "__main__":
         parser.add_argument('-d', '--dumpanidata', help="Write raw animation data to json", action="store_true")
         parser.add_argument('g1a_filename', help="Name of g1a file to build glTF (required).")
         args = parser.parse_args()
-        if os.path.exists(args.g1a_filename) and args.g1a_filename[-4:].lower() == '.g1a':
+        if os.path.exists(args.g1a_filename) and args.g1a_filename[-4:].lower() in ['.g1a', '.g2a']:
             process_g1a(args.g1a_filename, overwrite = args.overwrite, write_glb = args.textformat,
                 dump_raw_animation_data = args.dumpanidata)
     else:
         # When run without command line arguments, it will attempt to obtain data from all animations
-        g1a_files = glob.glob('*.g1a')
+        g1a_files = glob.glob('*.g1a') + glob.glob('*.g2a')
         for g1a_file in g1a_files:
             process_g1a(g1a_file)
