@@ -165,29 +165,17 @@ def _vectors_to_quats(v):
 
 # Decompress a 3D cubic polynomial via Horner's Method.  Credit: Gemini.
 # rotation == True will unpack the exponential map (3D axis-angle vector) into a quaternion
-def decompress_cubic_splines (cmp_data, inputs, rotation = False):
-    # Single-keyframe (static bone) fast path: currentTime = 0, totalTime = 1 -> t = 0
-    if len(cmp_data) == 1:
-        coeffs = _unpack_splines(cmp_data)  # Shape: (1, 4, 3)
-        v = coeffs[:, 0]              # At t = 0, A + 0*B + 0*C + 0*D = A
-        if rotation == True:
-            return _vectors_to_quats(v)    # Shape: (1, 4)
-        else:
-            return v
-    # Multi-keyframe path
-    coeffs = _unpack_splines(cmp_data) # Unpack once per keyframe before expanding!
-    timings = numpy.asarray(inputs, dtype=numpy.int32)
-    durations = numpy.diff(timings)
-    total_frames = int(durations.sum())
-    expanded_coeffs = numpy.repeat(coeffs, durations, axis=0)
-    local_l = numpy.arange(total_frames, dtype=numpy.float32) - numpy.repeat(timings[:-1], durations)
-    t = (local_l / numpy.repeat(durations, durations))[:, numpy.newaxis]
-    v = expanded_coeffs[:, 0] + t * (expanded_coeffs[:, 1]
-        + t * (expanded_coeffs[:, 2] + t * expanded_coeffs[:, 3]))
-    if rotation == True:
-        return _vectors_to_quats(v)    # Shape: (1, 4)
-    else:
-        return v
+def decompress_cubic_splines (cmp_data, inputs, frame_count, rotation = False):
+    coeffs = _unpack_splines(cmp_data)                    # (N, 4, 3), one cubic per key
+    keys = numpy.asarray(inputs, dtype=numpy.int64)
+    ends = numpy.append(keys[1:], frame_count)            # last key runs to frame_count
+    durations = numpy.maximum(ends - keys, 1)             # guards a key sitting on frame_count
+    frames = numpy.arange(keys[0], max(frame_count, keys[0]) + 1)   # inclusive of frame_count
+    idx = numpy.clip(numpy.searchsorted(keys, frames, side='right') - 1, 0, len(keys) - 1)
+    t = ((frames - keys[idx]) / durations[idx]).astype(numpy.float32)[:, numpy.newaxis]
+    c = coeffs[idx]
+    v = c[:, 0] + t * (c[:, 1] + t * (c[:, 2] + t * c[:, 3]))
+    return (_vectors_to_quats(v) if rotation else v), frames
 
 def read_g2a_file(bonemap, skel_data, f, e):
     file = {}
@@ -241,7 +229,7 @@ def read_g2a_file(bonemap, skel_data, f, e):
         for i in range(bone_toc[bone]['splineTypeCount']):
             opcode, kf_count, data_offset = struct.unpack(e+"2HI", f.read(8))
             true_data_offset = kf_data_offset + (data_offset * 0x20)
-            inputs = sorted(list(set(list(struct.unpack("{}{}H".format(e, kf_count), f.read(kf_count * 2)))+[file["frame_count"]])))
+            inputs = list(struct.unpack("{}{}H".format(e, kf_count), f.read(kf_count * 2)))
             entries.append({'opcode': opcode, 'kf_count': kf_count, 'offset': true_data_offset, 'inputs': inputs})
             while f.tell() % 4:
                 f.seek(1,1)
@@ -250,8 +238,8 @@ def read_g2a_file(bonemap, skel_data, f, e):
             path = {0:'rotation', 1:'translation', 2:'scale'}[entry['opcode']]
             cmp_data = numpy.fromfile(f, dtype=e+"u8", count=entry['kf_count'] * 4).reshape(-1, 4)
             if len(cmp_data) > 0:
-                vectors = decompress_cubic_splines (cmp_data, entry['inputs'], rotation = (entry['opcode'] == 0))
-                times = (numpy.arange(len(vectors), dtype=numpy.float32) + inputs[0]) / file["ani_fps"]
+                vectors, frames = decompress_cubic_splines (cmp_data, entry['inputs'], file["frame_count"], (path == 'rotation'))
+                times = frames.astype(numpy.float32) / file['ani_fps']
                 if path == 'rotation' and False: # There is a missing flag somewhere for this, need to find via ghidra
                     base_q = numpy.asarray(skel_data['boneList'][bonemap[bone]]['rotation_q'], dtype=numpy.float32) #xyzw
                     vectors = quat_multiply_xyzw(base_q, vectors)
