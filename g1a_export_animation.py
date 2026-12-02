@@ -181,17 +181,20 @@ def read_g2a_file(bonemap, skel_data, f, e):
     file = {}
     file["file_version"], = struct.unpack(e+"I", f.read(4))
     file["file_size"], file["ani_fps"] = struct.unpack(e+"If", f.read(8))
-    packed_data, = struct.unpack(e+"I", f.read(4))
-    if e == '<':
-        file["frame_count"] = packed_data & 0x3FFFF
-        bone_sec_size = (packed_data >> 18) & 0x3FFF
+    if file["file_version"] <= 0x30303230:
+        file["frame_count"], bone_count = struct.unpack(e+"2H", f.read(4))
     else:
-        file["frame_count"] = (packed_data >> 14) & 0x3FFFF
-        bone_sec_size = packed_data & 0x3FFF
+        packed_data, = struct.unpack(e+"I", f.read(4))
+        if e == '<':
+            file["frame_count"] = packed_data & 0xFFFFF
+            bone_count = (packed_data >> 20) & 0xFFF
+        else:
+            file["frame_count"] = (packed_data >> 12) & 0xFFFFF
+            bone_count = packed_data & 0xFFF
     timing_sec_size, entry_count = struct.unpack(e+"2I", f.read(8))
+    file["flags"] = 0
     if file["file_version"] >= 0x30303430:
-        f.seek(4,1) # Padding?
-    bone_count = bone_sec_size >> 2
+        file["flags"], = struct.unpack(e+"I", f.read(4))
     packed_bone_info = struct.unpack("{}{}I".format(e, bone_count), f.read(4 * bone_count))
     timing_sec_start = f.tell()
     bone_toc = {}
@@ -199,17 +202,17 @@ def read_g2a_file(bonemap, skel_data, f, e):
     for i in range(len(packed_bone_info)):
         if e == '<':
             if file["file_version"] >= 0x30303530:
-                splineTypeCount = packed_bone_info[i] & 0xF             # Bottom 4 bits (0-3)
-                boneID = (packed_bone_info[i] >> 4) & 0xFF              # Middle 8 bits (4-11)
-                boneTimingDataOffset = packed_bone_info[i] >> 12        # Top 20 bits   (12-31)
+                splineTypeCount = packed_bone_info[i] & 0xF             # Bottom 4 bits  (0-3)
+                boneID = (packed_bone_info[i] >> 4) & 0xFF              # Middle 8 bits  (4-11)
+                boneTimingDataOffset = packed_bone_info[i] >> 12        # Top 20 bits    (12-31)
                 maxBoneID = 256
             else:
-                splineTypeCount = packed_bone_info[i] & 0xF             # Bottom 4 bits (0-3)
-                boneID = (packed_bone_info[i] >> 4) & 0x3FF             # Middle 10 bits (4-13)
-                boneTimingDataOffset = packed_bone_info[i] >> 14        # Top 18 bits   (14-31)
-                maxBoneID = 1024
+                splineTypeCount = packed_bone_info[i] & 0xF             # Bottom 4 bits  (0-3)
+                boneID = (packed_bone_info[i] >> 4) & 0xFFF             # Middle 12 bits (4-15)
+                boneTimingDataOffset = (packed_bone_info[i] >> 16) << 2 # Top 16 bits    (16-31) * 4
+                maxBoneID = 4096
         else:
-            splineTypeCount = packed_bone_info[i] >> 28                 # Top 4 bits    (28-31)
+            splineTypeCount = packed_bone_info[i] >> 28                 # Top 4 bits     (28-31)
             boneID = (packed_bone_info[i] >> 16) & 0xFFF                # Middle 12 bits (16-27)
             boneTimingDataOffset = (packed_bone_info[i] & 0xFFFF) << 2  # Bottom 16 bits (0-15) * 4
             maxBoneID = 4096
