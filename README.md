@@ -86,7 +86,7 @@ Certain games (e.g. Atelier Sophie) use triangle strips instead of triangle list
 Shows help message.
 
 ### g1m_to_basic_gltf.py
-Double click the python script to run and it will attempt to convert the G1M model into a basic glTF model, with skeleton.  This tool as written is for obtaining the skeleton for rigging the .fmt/.ib/.vb/.vgmap meshes from the export tool.  *The meshes included in the model are not particularly useful as they cannot be exported back to G1M,* just delete them and import the exported meshes (.fmt/.ib/.vb./vgmap) instead - the tool only includes meshes because Blender refuses to open a glTF file without meshes.  After importing the meshes, Ctrl-click on the armature and parent (Object -> Parent -> Armature Deform {without the extra options}).
+Double click the python script to run and it will attempt to convert the G1M model into a basic glTF model, with skeleton (in .glb format).  This tool as written is for obtaining the skeleton for rigging the .fmt/.ib/.vb/.vgmap meshes from the export tool.  *The meshes included in the model are not particularly useful as they cannot be exported back to G1M,* just delete them and import the exported meshes (.fmt/.ib/.vb./vgmap) instead - the tool only includes meshes because Blender refuses to open a glTF file without meshes.  After importing the meshes, Ctrl-click on the armature and parent (Object -> Parent -> Armature Deform {without the extra options}).
 
 It will search the current folder for elixir.json (from Gust Tools) and export the meshes into a folder with the same name as the g1m file; it will assume the first g1m file is the external skeleton.  If it does not find (or cannot read) the elixir.json file, it will look for Atelier-style naming (e.g. PCxxA_MODEL_default.g1m etc) and attempt to process those files by guessing which file is the external skeleton.  Finally, if it cannot find models that way, it will display a list of all g1m files and ask which one you want it to convert.
 
@@ -97,6 +97,9 @@ Cloth meshes are all transformed; there is currently no "skip transformation" op
 
 `-h, --help`
 Shows help message.
+
+`-t, --textformat`
+Output .gltf/.bin format instead of .glb format.
 
 `-o, --overwrite`
 Overwrite existing files without prompting.

@@ -208,7 +208,7 @@ def generate_materials(gltf_data, model_mesh_metadata, metadata_sections):
         gltf_data['materials'].append(material)
     return(gltf_data)
 
-def write_glTF(g1m_name, g1mg_stream, model_mesh_metadata, model_skel_data, nun_maps, e = '<', keep_color = preserve_vertex_color_as_default):
+def write_glTF(g1m_name, g1mg_stream, model_mesh_metadata, model_skel_data, nun_maps, e = '<', keep_color = preserve_vertex_color_as_default, write_glb = True):
     global translate_meshes
     # Trying to detect if the external skeleton is missing
     metadata_sections = {model_mesh_metadata['sections'][i]['type']:i for i in range(len(model_mesh_metadata['sections']))}
@@ -397,14 +397,25 @@ def write_glTF(g1m_name, g1mg_stream, model_mesh_metadata, model_skel_data, nun_
                         gltf_data['meshes'][-1]['primitives'][0]['attributes'].pop(r)
                 del(submesh)
     gltf_data['scenes'][0]['nodes'].extend(mesh_nodes)
-    gltf_data['buffers'].append({"byteLength": len(giant_buffer), "uri": g1m_name+'.bin'})
-    with open(g1m_name+'.bin', 'wb') as f:
-        f.write(giant_buffer)
-    with open(g1m_name+'.gltf', 'wb') as f:
-        f.write(json.dumps(gltf_data, indent=4).encode("utf-8"))
+    gltf_data['buffers'].append({"byteLength": len(giant_buffer)})
+    if write_glb == True:
+        with open(g1m_name+'.glb', 'wb') as f:
+            jsondata = json.dumps(gltf_data).encode('utf-8')
+            jsondata += b' ' * (4 - len(jsondata) % 4)
+            f.write(struct.pack('<III', 1179937895, 2, 12 + 8 + len(jsondata) + 8 + len(giant_buffer)))
+            f.write(struct.pack('<II', len(jsondata), 1313821514))
+            f.write(jsondata)
+            f.write(struct.pack('<II', len(giant_buffer), 5130562))
+            f.write(giant_buffer)
+    else:
+        gltf_data['buffers'][0]["uri"] = g1m_name+'.bin'
+        with open(g1m_name+'.bin', 'wb') as f:
+            f.write(giant_buffer)
+        with open(g1m_name+'.gltf', 'wb') as f:
+            f.write(json.dumps(gltf_data, indent=4).encode("utf-8"))
 
 # The argument passed (g1m_name) is actually the folder name
-def G1M2glTF(g1m_name, overwrite = False, keep_color = preserve_vertex_color_as_default):
+def G1M2glTF(g1m_name, overwrite = False, keep_color = preserve_vertex_color_as_default, write_glb = True):
     with open(g1m_name + '.g1m', "rb") as f:
         print("Processing {0}...".format(g1m_name + '.g1m'))
         file = {}
@@ -480,7 +491,7 @@ def G1M2glTF(g1m_name, overwrite = False, keep_color = preserve_vertex_color_as_
             if str(input(g1m_name + ".gltf exists! Overwrite? (y/N) ")).lower()[0:1] == 'y':
                 overwrite = True
         if (overwrite == True) or not os.path.exists(g1m_name + '.gltf'):
-            write_glTF(g1m_name, g1mg_stream, model_mesh_metadata, model_skel_data, nun_maps, e=e, keep_color = keep_color)
+            write_glTF(g1m_name, g1mg_stream, model_mesh_metadata, model_skel_data, nun_maps, e, keep_color, write_glb)
     return(True)
 
 if __name__ == "__main__":
@@ -497,6 +508,7 @@ if __name__ == "__main__":
             parser.add_argument('-r', '--remove_color', help="Remove vertex color attribute", action="store_false")
         else:
             parser.add_argument('-k', '--keep_color', help="Preserve vertex color attribute", action="store_true")
+        parser.add_argument('-t', '--textformat', help="Write gltf instead of glb", action="store_false")
         parser.add_argument('g1m_filename', help="Name of g1m file to build glTF (required).")
         args = parser.parse_args()
         if preserve_vertex_color_as_default == True:
@@ -504,7 +516,7 @@ if __name__ == "__main__":
         else:
             color_option = args.keep_color
         if os.path.exists(args.g1m_filename) and args.g1m_filename[-4:].lower() == '.g1m':
-            G1M2glTF(args.g1m_filename[:-4], overwrite = args.overwrite, keep_color = color_option)
+            G1M2glTF(args.g1m_filename[:-4], overwrite = args.overwrite, keep_color = color_option, write_glb = args.textformat)
     else:
         # When run without command line arguments, it will attempt to obtain data from all models
         current_dir_g1m_files = glob.glob('*.g1m')
