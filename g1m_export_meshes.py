@@ -506,7 +506,12 @@ def make_drivermesh_fmt():
     'InputSlot': '0', 'AlignedByteOffset': '28', 'InputSlotClass': 'per-vertex', 'InstanceDataStepRate': '0'}]})
 
 def computeCenterOfMass(weights, bones, nun_transform_info):
-    return(sum([numpy.array(nun_transform_info[bones[k]]['abs_p']) * weights[k] for k in range(len(bones))]))
+    total = numpy.zeros(3)
+    for k in range(len(bones)):
+        if bones[k] == 0xFFFF:  # unused weight slot with blend index -1 and zero weight, dunno why this exists
+            continue
+        total += numpy.array(nun_transform_info[bones[k]]['abs_p']) * weights[k]
+    return(total)
 
 def calc_nun_maps(nun_data, skel_data):
     nunvOffset = 0
