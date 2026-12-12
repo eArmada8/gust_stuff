@@ -1067,7 +1067,9 @@ def balance_submesh_indices_and_weights (submesh):
             total_wt = 0.0
             for j in range(len(bl_wt_layers)):
                 total_wt += sum(submesh['vb'][bl_wt_layers[j]]['Buffer'][i])
-            new_weight_buffer.append([max(0.0,1.0-min(1.0, total_wt)), 0.0, 0.0, 0.0])
+            new_wt_1 = max(0.0,1.0-min(1.0, total_wt))
+            new_wt_1 = new_wt_1 if new_wt_1 > 1e-5 else 0.0
+            new_weight_buffer.append([new_wt_1, 0.0, 0.0, 0.0])
         submesh['vb'].append({'SemanticName': 'BLENDWEIGHT',
             'SemanticIndex': str(len(bl_wt_layers)), 'Buffer': new_weight_buffer})
         submesh['fmt']['elements'].append({'id': str(len(submesh['fmt']['elements'])),
