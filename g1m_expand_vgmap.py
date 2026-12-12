@@ -34,13 +34,8 @@ def merge_palettes (model_mesh_metadata, to_replace, to_join):
         new_palette_dict.update({x['jointIndex']:x for x in model_mesh_metadata['sections'][i]['data'][j]['joints']})
     new_palette_order = sorted(list(set(new_palette_dict.keys())))
     new_palette = [new_palette_dict[x] for x in new_palette_order]
-    # Sanity check - do not update metadata if invalid entries were inserted
-    if any([x['physicsIndex'] != 0 or x['0x80000000_flag'] != 'False' for x in new_palette]):
-        print("Palette merge failed due to presence of meshlet or cloth mesh (aka 4D mesh) palette entries!")
-        old_to_new_map = [old_palette_order.index(x) * 3 for x in old_palette_order] # This will change nothing
-    else:
-        model_mesh_metadata['sections'][i]['data'][to_replace]['joints'] = new_palette
-        old_to_new_map = [new_palette_order.index(x) * 3 for x in old_palette_order]
+    model_mesh_metadata['sections'][i]['data'][to_replace]['joints'] = new_palette
+    old_to_new_map = [new_palette_order.index(x) * 3 for x in old_palette_order]
     return (model_mesh_metadata, old_to_new_map, len(new_palette_order))
 
 def remap_vgmaps_for_merged_palettes (composite_vb, offset, run_len, old_to_new_map):
@@ -82,10 +77,13 @@ def expand_blend_indices_in_fmt (fmt):
 def query_replace_and_join (model_mesh_metadata):
     i = [i for i in range(len(model_mesh_metadata['sections'])) if model_mesh_metadata['sections'][i]['type'] == "JOINT_PALETTES"][0]
     subvbs = [x for x in model_mesh_metadata['sections'] if x['type'] == "SUBMESH"][0]
-    palettes = [x for x in model_mesh_metadata['sections'][i]['data']]
-    safe_palettes = [i for i in range(len(palettes)) if not any([x['physicsIndex'] != 0 or x['0x80000000_flag'] != 'False'
-        for x in palettes[i]['joints']])]
-    safe_subvbs = [i for i in range(len(subvbs['data'])) if subvbs['data'][i]['bonePaletteIndex'] in safe_palettes]
+    lod_data = [x for x in model_mesh_metadata["sections"] if x['type'] == 'MESH_LOD'][0]
+    cloth_id_dict = {} # Only joint palettes from non-cloth meshes can be manipulated
+    for entry in lod_data['data'][0]['lod']:
+        cloth_id = entry['clothID']
+        for i in entry['indices']:
+            cloth_id_dict[i] = cloth_id
+    safe_subvbs = [i for i in range(len(subvbs['data'])) if i in cloth_id_dict and cloth_id_dict[i] == 0]
     print("The following submeshes have palettes that can be expanded:")
     print("{}".format(safe_subvbs))
     to_replace = -1
@@ -114,6 +112,10 @@ def build_g1mg_expand(g1m_name, e = '<'):
     # Retrieve G1MG section from the current G1M file, as there will be sections we do not rebuild
     g1mg_stream = parseG1MforG1MG(g1m_name)
     model_mesh_metadata = parseG1MG(g1mg_stream, e)
+    subvbs = [x for x in model_mesh_metadata['sections'] if x['type'] == "SUBMESH"][0]
+    if len(subvbs['data']) == 0:
+        print("{} has no meshes, skipping.".format(g1m_name))
+        return False
     to_replace, to_join = query_replace_and_join (model_mesh_metadata)
     # Load all the buffers from the g1m - needed for rebuilding (and blend index expansion)
     fmts = generate_fmts(model_mesh_metadata)
@@ -151,6 +153,7 @@ def build_g1mg_expand(g1m_name, e = '<'):
                 composite_vbs[i] = remap_vgmaps_for_merged_palettes(composite_vbs[i], offset, run_len, old_to_new_map)
     # Expand blend indices from R8 to R16 if there are more than 86 vertex groups
     if new_palette_len > 86:
+        print("Warning: The expanded palette is large and requires 16-bit indices.  This may not be compatible some games.")
         for i in to_expand:
             composite_vbs[i]['fmt'] = expand_blend_indices_in_fmt(composite_vbs[i]['fmt'])
     # Return the final rebuilt stream
@@ -175,6 +178,8 @@ def build_g1m_with_palette_merge (g1m_name):
             chunks = {}
             chunks["starting_offset"], chunks["reserved"], chunks["count"] = struct.unpack(e+"III", f.read(12))
             new_g1mg_data = build_g1mg_expand(g1m_name, e)
+            if new_g1mg_data is False:
+                return(False)
             new_g1mf_data = build_g1mf(new_g1mg_data, g1m_name, e)
             # Move back to beginning to start rebuild
             f.seek(chunks["starting_offset"])

@@ -90,6 +90,8 @@ This script alters the bone palette (vgmap) in a g1m by adding other bone palett
 
 *NOTE:* Because each submesh in g1m has access to a limited part of the model, this is a way to expand the available geography.  For example, if submesh 0, 1 and 2 cover the torso, pelvis and legs, then expanding submesh 0's palette to that of 0,1,2 will now allow submesh 0 to cover the torso, pelvis and legs.  It alters the palette itself, not the submesh - so if for example submesh 32 also uses the same palette as 0, it will now also have access to the new expanded list of bones.
 
+*NOTE:* This does not work for older games (including Atelier Ryza), because those games have a hard-coded limit of 32 vertex groups per map (or possibly even lower).  This script has been confirmed to work in Atelier Yumia, and will probably work for other new games.
+
 This should be run before exporting a model for modding.  For a workflow, first export and inspect in Blender, and make a plan for expansion.  Then expand the *original unmodded* g1m, then export again, overwriting the export folder.  Re-import everything in Blender, and the new meshes will have the expanded palettes.  If you need more than one palette expanded, run this script more than once.
 
 **Command line arguments:**
