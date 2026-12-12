@@ -80,7 +80,20 @@ Certain games (e.g. Atelier Sophie) use triangle strips instead of triangle list
 *NOTE:* See note above about vertex weight group limits.
 
 **Command line arguments:**
-`g1m_import_meshes.py [-h] mdl_filename`
+`g1m_import_meshes.py [-h] g1m_filename`
+
+`-h, --help`
+Shows help message.
+
+### g1m_expand_vgmap.py
+This script alters the bone palette (vgmap) in a g1m by adding other bone palettes to it.  It will first ask you for the submesh you wish to alter (and any other submeshes using the same bone palette will also be altered).  Then it will ask you for a list of other submeshes in the g1m with bone palettes you want to add.  It will then combine them all and replace the original bone palette with the combined palette, then remap all the submeshes using that palette to the new palette.
+
+*NOTE:* Because each submesh in g1m has access to a limited part of the model, this is a way to expand the available geography.  For example, if submesh 0, 1 and 2 cover the torso, pelvis and legs, then expanding submesh 0's palette to that of 0,1,2 will now allow submesh 0 to cover the torso, pelvis and legs.  It alters the palette itself, not the submesh - so if for example submesh 32 also uses the same palette as 0, it will now also have access to the new expanded list of bones.
+
+This should be run before exporting a model for modding.  For a workflow, first export and inspect in Blender, and make a plan for expansion.  Then expand the *original unmodded* g1m, then export again, overwriting the export folder.  Re-import everything in Blender, and the new meshes will have the expanded palettes.  If you need more than one palette expanded, run this script more than once.
+
+**Command line arguments:**
+`g1m_expand_vgmap.py [-h] g1m_filename`
 
 `-h, --help`
 Shows help message.

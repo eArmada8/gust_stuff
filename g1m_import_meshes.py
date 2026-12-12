@@ -474,18 +474,16 @@ def define_bounding_box(composite_vbs):
             infinite_box = False
     return(box if infinite_box == False else {'min_x': 0.0, 'min_y': 0.0, 'min_z': 0.0, 'max_x': 0.0, 'max_y': 0.0, 'max_z': 0.0})
 
-def build_g1mg(g1m_name, skel_data, e = '<'):
-    # Retrieve G1MG section from the current G1M file, as there will be sections we do not rebuild
-    g1mg_stream = parseG1MforG1MG(g1m_name)
+def load_mesh_metadata (g1m_name, g1mg_stream, e = '<'):
     # Load the metadata - if it does not exist in JSON format, load from G1M instead
     try:
         model_mesh_metadata = read_struct_from_json(g1m_name + "/mesh_metadata.json")
     except:
         print("{0}/mesh_metadata.json missing or unreadable, reading data from {0}.g1m instead...".format(g1m_name))
-        model_mesh_metadata = parseG1MG(g1mg_stream,e)
-    #Load all the buffers, and combine submeshes into meshes
-    composite_vbs = build_composite_buffers(g1m_name, model_mesh_metadata, g1mg_stream, skel_data, e)
-    bounding_box = define_bounding_box(composite_vbs)
+        model_mesh_metadata = parseG1MG(g1mg_stream, e)
+    return(model_mesh_metadata)
+
+def rebuild_g1mg_stream(g1mg_stream, model_mesh_metadata, composite_vbs, bounding_box, e = '<'):
     new_g1mg = bytes()
     with io.BytesIO(g1mg_stream) as f:
         try:
@@ -682,6 +680,15 @@ def build_g1mg(g1m_name, skel_data, e = '<'):
     g1mg_header += struct.pack(e+"I6fI", model_mesh_metadata['reserved'], *list(bounding_box.values()),\
         len(model_mesh_metadata['sections']))
     return(g1mg_header + new_g1mg)
+
+def build_g1mg(g1m_name, skel_data, e = '<'):
+    # Retrieve G1MG section from the current G1M file, as there will be sections we do not rebuild
+    g1mg_stream = parseG1MforG1MG(g1m_name)
+    model_mesh_metadata = load_mesh_metadata (g1m_name, g1mg_stream, e)
+    #Load all the buffers, and combine submeshes into meshes
+    composite_vbs = build_composite_buffers(g1m_name, model_mesh_metadata, g1mg_stream, skel_data, e)
+    bounding_box = define_bounding_box(composite_vbs)
+    return(rebuild_g1mg_stream(g1mg_stream, model_mesh_metadata, composite_vbs, bounding_box, e))
 
 def build_g1m(g1m_name):
     if os.path.exists(g1m_name) and (os.path.isdir(g1m_name)):
